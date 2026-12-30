@@ -163,7 +163,7 @@ class CoordinatorAgent:
         """
         raise NotImplementedError(
             "The campaign engine is not built yet. To prove a single fix works, "
-            "use: python -m src.proof verify <case.yaml>"
+            "use the purpleops command. See README.md."
         )
 
     async def start_campaign(self, **kwargs):

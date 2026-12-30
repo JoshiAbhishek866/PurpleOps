@@ -1,0 +1,24 @@
+id: F-002
+title: Any user can read another user's basket
+severity: High
+cwe: CWE-639
+
+# TOKEN is an environment variable, so the login never ends up in this file.
+attack:
+  name: First user's basket
+  path: /rest/basket/1
+  headers: {Authorization: "Bearer ${TOKEN}"}
+  vulnerable_if: {status: 200, body_regex: '"UserId":1[,}]'}
+
+related:
+  - name: Third user's basket
+    path: /rest/basket/3
+    headers: {Authorization: "Bearer ${TOKEN}"}
+    vulnerable_if: {status: 200, body_regex: '"UserId":3[,}]'}
+
+good_traffic:
+  # Same login as the attack. Without this, an expired login would look like a fix.
+  - name: Own basket
+    path: /rest/basket/6   # change 6 to the "bid" you get when you log in
+    headers: {Authorization: "Bearer ${TOKEN}"}
+    expect: {status: 200, body_contains: '"Products"'}

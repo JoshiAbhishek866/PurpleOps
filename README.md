@@ -1,160 +1,128 @@
-# PurpleOps — Autonomous Purple Teaming Platform
+# PurpleOps
 
-> *Attack to Defend. Autonomously.*
+**Prove that a security fix really worked.**
 
-The long-term goal is a set of agents that find vulnerabilities, suggest fixes and verify them. Today, the verify step is the part that works.
+A closed ticket does not prove a hole is closed. PurpleOps repeats the original
+attack before and after the fix, tries it on related endpoints, checks that normal
+users still get through, and writes signed evidence that anyone can check.
 
----
+It works with findings from any tester or scanner, runs on your own machine, uses
+no AI, and sends nothing anywhere except the system you are testing.
 
-## What works today
+## See it work in a minute
 
-| Part | Status |
+You need Python 3.10 or newer.
+
+```bash
+pip install git+https://github.com/JoshiAbhishek866/PurpleOps.git
+purpleops demo
+```
+
+The demo retests one bug through five attempts at fixing it, on a small shop that
+only runs on your machine:
+
+```
+1. Ticket marked done, nothing deployed   NOT_FIXED
+2. Only the reported endpoint patched     PARTIAL
+3. Firewall blocks every quote mark       BREAKS_USERS
+4. Firewall blocks this attack pattern    MITIGATED
+5. Query fixed properly in the code       PROVEN
+```
+
+Then open `purpleops-demo/closure.html` to see the report.
+
+## Use it on a real audit
+
+**Only test systems you own or have written permission to test.** PurpleOps refuses
+any host that is not in `ALLOWED_TARGETS`.
+
+| Step | Bash | PowerShell |
+|---|---|---|
+| Allow the target | `export ALLOWED_TARGETS=staging.example.com` | `$env:ALLOWED_TARGETS = "staging.example.com"` |
+| Set a login, if needed | `export TOKEN=...` | `$env:TOKEN = "..."` |
+
+1. **Import** findings from Burp Suite. Use *Save selected items* or *Report selected issues* (XML).
+   ```
+   purpleops import burp-export.xml
+   ```
+   This writes one draft per finding. Open each one and replace every `FILL_ME_IN`.
+   Cookies and tokens are left out, and you are told which variables to set instead.
+
+2. **Capture** how the system behaves before the fix.
+   ```
+   purpleops capture findings --target https://staging.example.com
+   ```
+
+3. Deploy the fixes, then **verify**.
+   ```
+   purpleops verify findings --target https://staging.example.com --env staging
+   ```
+   Add `--origin https://10.0.0.5` to also test the application behind the firewall.
+
+You get `proofs/closure.html` to share, `closure.csv` for a tracker, and one evidence
+file per retest round. If a fix fails, fix it and run `verify` again: earlier rounds
+stay in the report.
+
+[`examples/juice-shop`](examples/juice-shop) has two findings for
+[OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), including one that needs a login.
+
+## What the results mean
+
+| Result | Meaning |
 |---|---|
-| **Fix proof** (`src/proof`) | Works. Shows whether a security fix really worked, with evidence |
-| API: login, scope check, campaign records | Works |
-| Campaign engine (Red and Blue agents in a loop) | **Not built yet.** Campaigns return `failed` with a clear message |
-| Dashboard | Shows sample data in several places |
+| `PROVEN` | The attack worked before, fails now, and normal users still get through |
+| `NOT_FIXED` | The attack still works |
+| `PARTIAL` | The reported request is fixed, but a related endpoint is not |
+| `BREAKS_USERS` | The attack is stopped, but so are normal users |
+| `MITIGATED` | A firewall hides the bug. The application is still vulnerable |
+| `INCONCLUSIVE` | Not enough evidence. Do not close the finding |
+| `NOT_TESTED` | The finding is still a draft, or could not be run |
 
-## Prove a fix worked
+Any doubt gives `INCONCLUSIVE`, never `PROVEN`. That includes a site that is down, a
+rate limit, an expired login, and a maintenance page that answers 200.
 
-Closing a ticket does not prove a hole is closed. Fix proof repeats the original
-attack before and after the fix, tries it on related endpoints, and checks that
-normal users still get through.
-
-See it on a small demo shop. Nothing leaves your machine:
-
-```bash
-pip install -r requirements.txt
-python -m demo.run
-```
+## Signed evidence
 
 ```
-1. Ticket marked done, nothing deployed     NOT_FIXED
-2. Only the reported endpoint patched       PARTIAL
-3. Firewall blocks every quote mark         BREAKS_USERS
-4. Firewall blocks this attack pattern      MITIGATED
-5. Query fixed properly in the code         PROVEN
+purpleops keygen                                          # once
+purpleops check proofs --public-key auditor.pub           # anyone, any time
 ```
 
-Use it on your own system. Only test what you own or have written permission to test:
+Your client needs only your public key to check that the results are yours and that
+nothing was edited or removed. Send the public key separately from the report.
 
-```bash
-export ALLOWED_TARGETS=staging.example.com
+## Keep fixes fixed
 
-# Before the fix
-python -m src.proof capture my-finding.yaml --target https://staging.example.com
+Run the same check on every deploy with GitHub Actions. It fails the build if a bug
+comes back. Use a private repository, because findings describe real weaknesses.
 
-# After the fix. --origin is optional: the app's address behind the firewall
-python -m src.proof verify my-finding.yaml --target https://staging.example.com
+```yaml
+- uses: JoshiAbhishek866/PurpleOps@main
+  with:
+    target: https://staging.example.com
+    allowed-targets: staging.example.com
 ```
 
-Copy [`demo/case.yaml`](demo/case.yaml) to write your own finding. Results go to
-`proofs/` as an HTML report and a JSON evidence file.
+Exit codes: 0 all proven, 1 a problem was found, 2 inconclusive or not tested, 3 could not run.
 
-- **Exit codes for CI:** 0 proven, 1 problem found, 2 inconclusive, 3 could not run.
-- **Normal traffic from AWS WAF logs:** `python -m src.proof import-waf-logs waf.jsonl`
-- **Secrets:** write `${MY_TOKEN}` in a header. It is read from the environment and kept out of the evidence.
-- **Tamper check:** set `PROOF_SIGNING_KEY`, then run `python -m src.proof check <file>.evidence.json`
+## Limits
 
-**Limits.** It tests the requests you list, not every way to exploit a bug. It is
-evidence for one finding, not a pentest, certificate or audit opinion.
+- It tests the requests you list, not every way to exploit a bug.
+- If the data your check looks for is deleted between the two runs, a live bug can look
+  fixed. The report warns you when this is possible.
+- It handles HTTP requests one at a time. Bugs that need several steps, a browser, or
+  another protocol are not supported yet.
+- A signature shows who made the evidence and that it has not changed. It cannot show
+  that the person ran the test honestly.
+- It is evidence for a retest, not a certificate or an audit opinion.
 
----
+## Also in this repository
 
-## 🏗 Architecture (Hybrid AI + Deterministic)
+`src/`, `frontend/`, `admin/` and `infrastructure/` hold the earlier purple-teaming
+platform. Its API runs, but its campaign engine was never finished and its dashboard
+shows sample data. It is on hold. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-This is the planned design. The LLM agents and the local workers exist, but the loop that connects them is not built yet.
-
-**Cloud Brain (LLM Decision Makers)**
-- `Campaign Coordinator`: Central routing and campaign state management.
-- `Red Team Lead`: Formulates attack strategies based on recon data.
-- `Blue Team Lead`: Formulates defense strategies based on vulnerability data.
-- **Primary LLM:** DeepSeek (Default - highly cost-effective) with fallbacks to Ollama (local) and AWS Bedrock.
-
-**Local Execution (Deterministic Workers)**
-- 8 specialized agents (Recon, Scanner, Attack, Threat Detection, Hardening, Compliance, etc.) executing specialized tasks without LLM reasoning.
-- Unified communication via the strict `TaskResult` contract.
-
----
-
-## Quickstart
-
-### 1. Spin up a vulnerable test target (Only test on sandboxes!)
-
-```bash
-docker run -d -p 8888:80 vulnerables/web-dvwa
-```
-
-### 2. Install & Configure PurpleOps
-
-```bash
-git clone https://github.com/JoshiAbhishek866/PurpleOps.git
-cd PurpleOps
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Configure Environment
-cp .env.example .env
-```
-
-**Edit `.env`**. Without `ALLOWED_TARGETS` and `JWT_SECRET`, the API refuses to start campaigns:
-```env
-ALLOWED_TARGETS=localhost,127.0.0.1
-JWT_SECRET=   # openssl rand -hex 32
-
-# Choose: deepseek, bedrock, or ollama
-LLM_PROVIDER=deepseek
-DEEPSEEK_API_KEY=your_key_here
-
-# Required for WAF remediation capabilities:
-AWS_REGION=us-east-1
-AWS_ACCESS_KEY_ID=your_aws_key
-AWS_SECRET_ACCESS_KEY=your_aws_secret
-```
-
-### 3. Start the API
-
-```bash
-uvicorn src.main:app --host 0.0.0.0 --port 8000
-```
-
-### 4. Run a Campaign (engine not built yet)
-
-This needs a login token, and the campaign will report `failed` until the engine exists.
-
-```bash
-curl -X POST http://localhost:8000/api/v1/campaigns/start \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{
-    "target_url": "http://localhost:8888",
-    "target_description": "DVWA local test",
-    "max_attack_turns": 2,
-    "max_defense_turns": 2
-  }'
-```
-
----
-
-## Core Infrastructure
-
-- **`src/llm/provider.py`**: Abstract LLM factory allowing instant switching between DeepSeek, Bedrock, and Ollama.
-- **`src/agents/coordinator.py`**: State machine supervising the Red/Blue Team Leads.
-- **`src/models/`**: Defines the `TaskResult` contract, providing a universal schema enabling deterministic agents to communicate flawlessly with the Cloud Brain.
-
----
-
-## Roadmap
-
-- [x] Unify Red/Blue systems into a single Coordinator hierarchy
-- [x] Abstraction layer for LLM (DeepSeek integration)
-- [x] Standardize Agent Communication (`TaskResult` contract)
-- [x] Fix proof: before and after evidence for one finding
-- [ ] Build the campaign engine
-- [ ] Migrate Campaign State from DynamoDB to MongoDB
-- [ ] Build and release standalone `purpleops` CLI package
-- [ ] Deploy Cloud Brain to Railway
+To run every test: `pip install -r requirements.txt`, then `python -m pytest`.
 
 ## License
 

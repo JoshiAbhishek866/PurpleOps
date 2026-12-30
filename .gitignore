@@ -74,3 +74,6 @@ reports/
 
 # Fix-proof evidence - contains real vulnerability details, never commit
 proofs/
+purpleops-demo/
+findings/
+signing.key
