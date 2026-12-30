@@ -136,13 +136,15 @@ Exit codes: 0 all proven, 1 a problem was found, 2 inconclusive or not tested, 3
   that the person ran the test honestly.
 - It is evidence for a retest, not a certificate or an audit opinion.
 
-## Also in this repository
+## Where it came from
 
-`src/`, `frontend/`, `admin/` and `infrastructure/` hold the earlier purple-teaming
-platform. Its API runs, but its campaign engine was never finished, and its website shows
-sample data and sample claims. It is on hold. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+PurpleOps began as an AI platform with a red team agent and a blue team agent working
+together. That version is on hold in the
+[`old-platform`](https://github.com/JoshiAbhishek866/PurpleOps/tree/old-platform) branch.
+Its API runs, but its campaign engine was never finished, and its website shows sample data
+and sample claims.
 
-To run every test: `pip install -r requirements.txt`, then `python -m pytest`.
+To run the tests: `pip install . pytest`, then `python -m pytest`.
 
 ## License
 
