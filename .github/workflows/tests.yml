@@ -6,17 +6,6 @@ permissions:
   contents: read
 
 jobs:
-  suite:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12", cache: pip }
-      - run: pip install -r requirements.txt
-      - run: python -m pytest -q
-        env: { AWS_DEFAULT_REGION: us-east-1, AWS_ACCESS_KEY_ID: test, AWS_SECRET_ACCESS_KEY: test }
-
-  # The tool on its own must install and work anywhere, without the API's packages.
   tool:
     strategy:
       fail-fast: false
@@ -31,7 +20,7 @@ jobs:
       - run: pip install . pytest
       - run: purpleops demo --out demo-out
       - run: purpleops check demo-out
-      - run: python -m pytest -q --noconftest tests/test_tool.py
+      - run: python -m pytest -q
 
   # The GitHub Action, used the way the README says: it must pass a real fix and stop a bug that came back.
   action:
