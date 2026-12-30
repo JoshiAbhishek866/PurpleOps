@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import base64
+import json
 from collections import Counter
 from html import escape
 from typing import Any, Dict, List, Optional
 
 from purpleops.evidence import fingerprint
+from purpleops.verdict import codes
 
 _COLOUR = {"PROVEN": "#1a7f4b", "MITIGATED": "#8a5a00", "INCONCLUSIVE": "#57606a", "NOT_TESTED": "#57606a"}
 _BAD = "#b42318"
@@ -21,7 +23,7 @@ p{margin:8px 0}.meta{color:#57606a}.big{font-size:20px;margin:24px 0 8px}
 .tag{display:inline-block;color:#fff;border-radius:4px;padding:1px 8px;font-size:13px;font-weight:600;white-space:nowrap}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid #d0d7de;vertical-align:top}th{color:#57606a;font-weight:600}
-code{font:13px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}a{color:inherit}ul{margin:4px 0;padding-left:20px}
+code{font:13px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}small{color:#57606a}.requests td:first-child{width:60%}a{color:inherit}ul{margin:4px 0;padding-left:20px}
 section{border-top:2px solid #1f2328;margin-top:48px}section h2{margin-top:16px}
 @media print{body{padding:0}section{break-before:page}tr{break-inside:avoid}.tag{border:1px solid}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 """
@@ -42,41 +44,70 @@ def _bullets(title: str, items: List[str]) -> str:
 def _answer(row: Optional[Dict], attack: bool) -> str:
     if row is None:
         return "not run"
-    codes = ", ".join(str(t.get("status", t.get("error", "?"))) for t in row["tries"])
     if attack:
         word = "attack works" if row["any_match"] else "attack fails" if row["all_clear"] else "unclear"
     else:
         word = "works" if row["all_match"] else "fails" if row["all_clear"] else "unclear"
-    return escape(f"{word} ({codes})")
+    return escape(f"{word} ({codes(row)})")
+
+
+def _sent(req: Dict[str, Any], full: bool) -> str:
+    """The request as it was sent. Headers and body are shown for attacks only, to keep the table short."""
+    def pairs(d: Dict) -> str:
+        return "&".join(f"{k}={v}" for k, v in d.items())
+    query = pairs(req["params"] or {})
+    lines = [f"{req['method']} {req['path']}" + (("&" if "?" in req["path"] else "?") + query if query else "")]
+    if full:
+        lines += [f"{k}: {v}" for k, v in req.get("headers", {}).items()]
+        body = req.get("body") or pairs(req.get("form", {})) or (json.dumps(req["json"], ensure_ascii=False) if "json" in req else "")
+        lines += [body if len(body) <= 500 else body[:500] + " (shortened)"] if body else []
+    return "<br>".join(f"<code>{escape(line)}</code>" for line in lines)
+
+
+def _condition(check: Dict[str, Any]) -> str:
+    """How the answer was read, in plain words."""
+    def code(text: str) -> str:
+        return f"<code>{escape(text)}</code>"
+    parts = ["the status is " + " or ".join(str(int(s)) for s in check["status"])] if check.get("status") else []
+    parts += [f"the page contains {code(text)}" for text in check.get("body_contains", [])]
+    parts += [f"the page matches {code(check['body_regex'])}"] if check.get("body_regex") else []
+    parts += [f"the {escape(name)} header matches {code(pattern)}" for name, pattern in check.get("header_regex", {}).items()]
+    missing = [escape(name) for name in check.get("header_missing", [])]
+    parts += [f"the {' or '.join(missing)} header is missing"] if missing else []
+    return " and ".join(parts)
 
 
 def _requests(e: Dict[str, Any]) -> str:
-    """Before and after, side by side, for every request in one round."""
+    """What was sent, how the answer was read, and what came back before and after."""
     runs = [("Before", e["before"]), ("After", e["after"])] + ([("Behind firewall", e["origin"])] if e["origin"] else [])
+    head = "".join(f"<th>{n}</th>" for n, _ in runs)
     out = []
     for title, key, attack in (("Reported attack", "attack", True), ("Same attack on related endpoints", "related", True),
                                ("Normal user requests", "good_traffic", False)):
-        def rows_of(run):
-            return [run[key]] if key == "attack" else run[key]
-        rows = rows_of(e["after"])
+        rows = [e["after"][key]] if key == "attack" else e["after"][key]
         out.append(f"<h3>{title}</h3>")
         if not rows:
             out.append("<p>None listed.</p>")
             continue
         body = ""
-        for i, r in enumerate(rows):
-            req = r["request"]
-            q = "&".join(f"{k}={v}" for k, v in (req["params"] or {}).items())
-            url = req["path"] + (("&" if "?" in req["path"] else "?") + q if q else "")
-            who = " · logged in" if req.get("logged_in") else ""
-            body += f"<tr><td>{escape(r['name'])}{who}<br><code>{escape(req['method'])} {escape(url)}</code></td>"
-            for _, run in runs:
-                items = rows_of(run)
-                body += f"<td>{_answer(items[i] if i < len(items) else None, attack)}</td>"
+        for r in rows:
+            who = " · logged in" if r["request"].get("logged_in") else ""
+            checks = "".join(f"<br><small>{word} if {_condition(r[k])}</small>" for word, k in (("Works", "check"), ("Fixed", "fixed_if")) if r.get(k))
+            body += f"<tr><td>{escape(r['name'])}{who}<br>{_sent(r['request'], attack)}{checks}</td>"
+            for _, run in runs:  # rows can be added after the capture, so match them by what they are and not by place
+                same = run[key] if key == "attack" else next((x for x in run[key] if x.get("digest") == r.get("digest")), None)
+                body += f"<td>{_answer(same, attack)}</td>"
             body += "</tr>"
-        head = "".join(f"<th>{n}</th>" for n, _ in runs)
-        out.append(f'<div class="scroll"><table><tr><th>Request</th>{head}</tr>{body}</table></div>')
+        out.append(f'<div class="scroll"><table class="requests"><tr><th>Request</th>{head}</tr>{body}</table></div>')
     return "".join(out)
+
+
+def _where(run: Dict[str, Any]) -> str:
+    """Which address was tested and when, or which file the answer came from."""
+    if run.get("source"):
+        saved = f", saved {run['source']['saved']}" if run["source"]["saved"] else ""
+        return escape(f"{run['target']}, from {run['source']['file']}{saved}")
+    return escape(run["target"] + (f" (as {run['site']})" if run.get("site") else "")) + ", " + _when(run["at"])
 
 
 def _finding(r: Dict[str, Any]) -> str:
@@ -91,9 +122,10 @@ def _finding(r: Dict[str, Any]) -> str:
     if e and r["verdict"] != "NOT_TESTED":
         parts += [_requests(e), _bullets("What this does not cover", r["result"]["notes"]),
                   "<h3>Record</h3><p class='meta'>",
-                  "<br>".join(f"{n}: {escape(run['target'])}, {_when(run['at'])}" for n, run in
+                  "<br>".join(f"{n}: {_where(run)}" for n, run in
                               (("Before", e["before"]), ("After", e["after"]), ("Behind firewall", e["origin"])) if run),
-                  f"<br>Each request was sent {int(e['after']['repeat'])} time(s).<br>Evidence digest: <code>{escape(r['rounds'][-1]['digest'])}</code></p>"]
+                  f"<br>Attacks were sent {int(e['after']['repeat'])} times each. Normal requests were sent once before the attack and {int(e['after']['repeat'])} times after it."
+                  f"<br>Evidence digest: <code>{escape(r['rounds'][-1]['digest'])}</code></p>"]
     return "".join(parts) + "</section>"
 
 
@@ -133,7 +165,7 @@ def render_closure(doc: Dict[str, Any]) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)}: fix retest</title>
 <style>{_CSS}</style></head><body>
 <h1>{escape(title)}</h1><p class="meta">Fix retest report · {_when(e['created'])}{'<br>' + who if who else ''}</p>
-<p class="big"><b>{head}.</b> {'Every fix held.' if proven == total and total else f'{total - proven} still need work.'}</p>
+<p class="big"><b>{head}.</b> {'Every fix held.' if proven == total and total else f'{total - proven} still need{"s" if total - proven == 1 else ""} work.'}</p>
 <p>{escape(_environment(rows))}</p>
 <div class="scroll"><table><tr><th>ID</th><th>Finding</th><th>Severity</th><th>Result</th><th>Rounds</th></tr>{table}</table></div>
 {''.join(_finding(r) for r in rows)}

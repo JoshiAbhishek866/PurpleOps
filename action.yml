@@ -18,6 +18,9 @@ inputs:
   environment:
     description: production, staging or test
     default: staging
+  options:
+    description: More options for "purpleops verify", for example --allow-writes
+    default: ""
 
 runs:
   using: composite
@@ -35,4 +38,12 @@ runs:
         PROOFS: ${{ inputs.proofs }}
         TARGET: ${{ inputs.target }}
         ENVIRONMENT: ${{ inputs.environment }}
-      run: '"$RUNNER_TEMP/purpleops/bin/purpleops" verify "$FINDINGS" --target "$TARGET" --out "$PROOFS" --env "$ENVIRONMENT"'
+        OPTIONS: ${{ inputs.options }}
+      run: |
+        set -f  # split OPTIONS on spaces, but do not expand * in it
+        code=0
+        "$RUNNER_TEMP/purpleops/bin/purpleops" verify "$FINDINGS" --target "$TARGET" --out "$PROOFS" \
+          --env "$ENVIRONMENT" $OPTIONS > "$RUNNER_TEMP/purpleops.txt" 2>&1 || code=$?
+        cat "$RUNNER_TEMP/purpleops.txt"
+        { echo '### PurpleOps fix check'; echo '```text'; cat "$RUNNER_TEMP/purpleops.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit "$code"

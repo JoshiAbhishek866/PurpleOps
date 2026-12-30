@@ -17,14 +17,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-
-import yaml
+from urllib.parse import urlsplit
 
 from purpleops import __version__
-from purpleops.case import Case, CaseError, load_case
+from purpleops.case import Case, CaseError, load_case, read_yaml
 from purpleops.evidence import check, load_signing_key, seal
+from purpleops.importers import saved_answer
 from purpleops.report import render_closure
-from purpleops.runner import MEANING, NOT_TESTED, PROVEN, judge, observe
+from purpleops.runner import observe
+from purpleops.verdict import MEANING, NOT_TESTED, PROVEN, codes, gaps, judge
 
 ENGAGEMENT_FILE = "engagement.yaml"
 ENGAGEMENT_KEYS = ("client", "auditor", "reference", "application")
@@ -89,12 +90,7 @@ def load_engagement(path: Union[str, Path]) -> Dict[str, str]:
     f = (path if path.is_dir() else path.parent) / ENGAGEMENT_FILE
     if not f.exists():
         return {}
-    try:
-        raw = yaml.safe_load(f.read_text(encoding="utf-8-sig")) or {}
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise CaseError(f"cannot read {f}: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise CaseError(f"{f}: must be a mapping")
+    raw = read_yaml(f)
     return {k: str(raw[k]) for k in ENGAGEMENT_KEYS if raw.get(k)}
 
 
@@ -120,8 +116,13 @@ def _rounds(folder: Path) -> List[Path]:
     return [f for _, f in sorted(found)]
 
 
-def capture(findings: List[Finding], target: str, out: Path, *, force: bool = False, **opts) -> List[Tuple[str, bool, str]]:
-    """Record behaviour before the fix. Returns (id, attack works, message) for each finding."""
+def capture(findings: List[Finding], target: str, out: Path, *, source: Optional[Path] = None, force: bool = False,
+            **opts) -> List[Tuple[str, bool, str]]:
+    """
+    Record behaviour before the fix. Returns (id, attack works, message) for each finding.
+
+    source: a Burp export. Uses the answers saved in it and sends nothing.
+    """
     key = load_signing_key()
     results = []
     for f in findings:
@@ -134,7 +135,7 @@ def capture(findings: List[Finding], target: str, out: Path, *, force: bool = Fa
                                          "worked, so it was kept. Use --force to replace it."))
             continue
         try:
-            seen = observe(f.case, target, **opts)
+            seen = saved_answer(f.case, source) if source else observe(f.case, target, **opts)
         except CaseError as exc:
             results.append((f.id, False, str(exc)))
             continue
@@ -144,12 +145,25 @@ def capture(findings: List[Finding], target: str, out: Path, *, force: bool = Fa
                 n = 1 + len(list(dest.parent.glob("before.replaced-*.json")))
                 dest.rename(dest.with_name(f"before.replaced-{n}.json"))
             _save(dest, seal(seen, key))
-        results.append((f.id, works, "attack works, saved" if works else
-                        "the attack did not work, so nothing was saved. Check the finding file and the target."))
+        results.append((f.id, works, _captured(f.case, seen)))
     return results
 
 
-def verify(findings: List[Finding], target: str, out: Path, *, origin: str = "", environment: str = "",
+def _captured(case: Case, seen: Dict[str, Any]) -> str:
+    """What the capture shows, including anything that would stand in the way of a proof later."""
+    tries = seen["attack"]["tries"]
+    if all("error" in t for t in tries):
+        return f"no answer from the target, so nothing was saved. {tries[0]['detail'] or tries[0]['error']}"
+    if not seen["attack"]["any_match"]:
+        more = "Check vulnerable_if." if seen.get("source") else ("Check the finding file and the target. If the fix is already live, "
+                                                                   "use the answer in your Burp export: --from EXPORT.xml")
+        return f"the attack did not work (it got {codes(seen['attack'])}), so nothing was saved. {more}"
+    todo = gaps(case) + [f"This normal request does not work: {g['name']} ({codes(g)})."
+                         for g in seen["good_traffic"] if not g["all_match"]]
+    return " ".join(["attack works, saved."] + (["Before you verify, put this right:"] + todo if todo else []))
+
+
+def verify(findings: List[Finding], target: str, out: Path, *, origin: str = "", origin_host: str = "", environment: str = "",
            engagement: Optional[Dict[str, str]] = None, only: str = "", **opts) -> Dict[str, Any]:
     """Retest findings, save a new round for each, and write the closure report."""
     key = load_signing_key()
@@ -161,7 +175,7 @@ def verify(findings: List[Finding], target: str, out: Path, *, origin: str = "",
         problem = f.error
         if f.case and (not only or f.id == only):
             try:
-                _retest(f.case, target, origin, environment, folder, key, opts)
+                _retest(f.case, target, origin, origin_host, environment, folder, key, opts)
             except CaseError as exc:
                 problem = str(exc)
         rows.append(_row(f, folder, problem))
@@ -176,15 +190,18 @@ def verify(findings: List[Finding], target: str, out: Path, *, origin: str = "",
     return doc
 
 
-def _retest(case: Case, target: str, origin: str, environment: str, folder: Path, key, opts: Dict) -> None:
+def _retest(case: Case, target: str, origin: str, origin_host: str, environment: str, folder: Path, key, opts: Dict) -> None:
     before_file = folder / "before.json"
     if not before_file.exists():
-        raise CaseError("Nothing was captured before the fix, so there is nothing to compare with.")
+        raise CaseError("Nothing was captured before the fix, so there is nothing to compare with. If the fix is already "
+                        "live and you still have the Burp export, run: purpleops capture FINDINGS --from EXPORT.xml")
     before = _read(before_file)["evidence"]
     earlier = _rounds(folder)
     previous = _read(earlier[-1])["seal"]["digest"] if earlier else None
     after = observe(case, target, **opts)
-    behind = observe(case, origin, **opts) if origin else None
+    # Ask the origin for the public site name, the way the firewall in front of it does.
+    public = urlsplit(after["target"])
+    behind = observe(case, origin, site=f"{public.scheme}://{origin_host or public.netloc}", **opts) if origin else None
     number = int(re.search(r"\d+", earlier[-1].name).group()) + 1 if earlier else 1
     _save(folder / f"round-{number}.json", seal({
         "kind": "round", "tool": f"PurpleOps {__version__}", "created": now(),
@@ -212,7 +229,7 @@ def _row(f: Finding, folder: Path, problem: str) -> Dict[str, Any]:
         if docs:
             row["latest"] = docs[-1]["evidence"]
             if f.case and not problem and row["latest"]["case"]["digest"] != f.case.digest:
-                problem = "The finding file was edited after the last retest."
+                problem = "The finding file was edited after its last retest. Run verify for it again."
         elif not problem:
             problem = "This finding has not been retested yet."
     except (CaseError, KeyError, TypeError) as exc:
