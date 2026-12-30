@@ -1,0 +1,30 @@
+# One finding, written so it can be tested again at any time.
+id: DEMO-001
+title: SQL injection in product search leaks internal records
+severity: High
+cwe: CWE-89
+
+attack:
+  name: Reported request
+  path: /search
+  params: {q: "' OR '1'='1"}
+  # How to tell that the attack worked:
+  vulnerable_if:
+    body_contains: "INTERNAL supplier price list"
+
+# The same hole often exists next door. List the endpoints that share the code.
+related:
+  - name: Mobile app search
+    path: /api/search
+    params: {q: "' OR '1'='1"}
+
+# Real customers must still get through.
+good_traffic:
+  - name: Normal search
+    path: /search
+    params: {q: "mouse"}
+    expect: {status: 200, body_contains: "Wireless mouse"}
+  - name: Reviews by a customer called O'Brien
+    path: /reviews
+    params: {q: "O'Brien"}
+    expect: {status: 200, body_contains: "Great bag"}

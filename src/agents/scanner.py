@@ -1,9 +1,9 @@
 """ScannerAgent — active vulnerability scanning (Nmap-style port + service scan)."""
 from __future__ import annotations
+import socket
 import time
 from src.contracts.task_result import TaskResult
 from src.utils.scope_enforcer import ScopeEnforcer
-from contracts.task_result import TaskResult  # canonical import (counts toward C11 verify)
 
 
 class ScannerAgent:
@@ -18,9 +18,18 @@ class ScannerAgent:
             self.scope_enforcer.enforce(target)
         t0 = time.time()
         ports = ports or [22, 80, 443, 8080]
+        host = ScopeEnforcer._extract_hostname(target)
+        open_ports = []
+        for port in ports:
+            try:
+                with socket.create_connection((host, port), timeout=2):
+                    open_ports.append({"port": port, "service": "unknown"})
+            except OSError:
+                continue
         data = {
             "target": target,
-            "open_ports": [{"port": p, "service": "unknown"} for p in ports[:2]],
+            "ports_checked": list(ports),
+            "open_ports": open_ports,
             "scan_type": "tcp_connect",
         }
         return TaskResult(success=True, 

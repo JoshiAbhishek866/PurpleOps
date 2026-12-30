@@ -4,13 +4,14 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from src.agents.coordinator_agent import CoordinatorAgent, CampaignState
-from src.config import Config
+from src.utils.auth_middleware import require_auth
+from src.utils.scope_enforcer import ScopeEnforcer, ScopeError
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_auth)])
 
 
 class CampaignStartRequest(BaseModel):
@@ -38,6 +39,7 @@ class CampaignStatusResponse(BaseModel):
     tokens_used: int = 0
     vulnerabilities_found: int = 0
     remediations_applied: int = 0
+    error: Optional[str] = None
 
 
 class CampaignStopResponse(BaseModel):
@@ -60,6 +62,11 @@ def _get_table(request: Request):
 async def start_campaign(
     req: CampaignStartRequest, background_tasks: BackgroundTasks
 ):
+    try:
+        ScopeEnforcer().enforce(req.target_url)
+    except ScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
     campaign_id = str(uuid.uuid4())
     state = CampaignState(
         campaign_id=campaign_id,
@@ -75,7 +82,10 @@ async def start_campaign(
             coordinator = CoordinatorAgent()
             await coordinator.run_campaign(state)
         except Exception as exc:
+            # Never leave a crashed campaign looking as if it is still running.
             state.coordinator_decisions.append(f"error: {exc!s}")
+            async with _state_lock:
+                _campaign_store[campaign_id].update(status="failed", error=str(exc))
 
     background_tasks.add_task(_run)
 

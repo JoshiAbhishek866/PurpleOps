@@ -16,6 +16,7 @@ from src.core.n8n_client import N8NClient
 from src.core.llm_client import LLMClient
 from src.utils.auth_middleware import require_auth
 from src.utils.logger import setup_logger
+from src.utils.scope_enforcer import ScopeEnforcer, ScopeError
 
 logger = setup_logger(__name__)
 
@@ -86,6 +87,11 @@ async def start_scan(request: ScanRequest, user: dict = Depends(require_auth)):
     - threat_hunt: Threat Detection → Incident Response
     - credential_audit: Credential testing
     """
+    try:
+        ScopeEnforcer().enforce(request.target)
+    except ScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
     try:
         orch = await get_orchestrator()
         scan_id = str(uuid.uuid4())

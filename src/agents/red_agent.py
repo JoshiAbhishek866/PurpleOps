@@ -21,6 +21,7 @@ from langchain.tools import tool
 
 from src.config import Config
 from src.llm.provider import get_provider, TaskResult
+from src.utils.scope_enforcer import ScopeEnforcer
 
 # ── AWS clients ──────────────────────────────────────────────────────────────
 _dynamodb = boto3.resource("dynamodb", region_name=Config.AWS_REGION)
@@ -33,8 +34,11 @@ _BLOCKED_PATTERNS = re.compile(
 )
 
 def _is_safe_target(url: str) -> bool:
-    """Return True only if the target looks like a non-production sandbox."""
-    return not _BLOCKED_PATTERNS.search(url)
+    """
+    Return True only if the target is on the ALLOWED_TARGETS allowlist and does
+    not look like production. The name check alone let any other site through.
+    """
+    return ScopeEnforcer().is_allowed(url) and not _BLOCKED_PATTERNS.search(url)
 
 def _log_audit(session_id: str, action: str, target: str, outcome: str, extra: dict = None):
     item = {
@@ -63,13 +67,12 @@ def test_sql_injection(target_url: str, session_id: str = "default") -> dict:
     Returns structured findings with exact HTTP evidence.
     """
     if not _is_safe_target(target_url):
-        return {"status": "blocked", "reason": "Production target detected — attack rejected",
+        return {"status": "blocked", "reason": "Target is not in ALLOWED_TARGETS, or looks like production",
                 "attack_type": "SQL Injection", "vulnerable": False, "findings": []}
 
     payloads = [
         "' OR '1'='1",
         "' OR 1=1--",
-        "'; DROP TABLE users--",
         "1 UNION SELECT null,null,null--",
         "' AND SLEEP(2)--",  # Time-based blind SQLi
     ]
@@ -183,7 +186,7 @@ def test_xss(target_url: str, session_id: str = "default") -> dict:
     JSON body for unencoded payload reflection.
     """
     if not _is_safe_target(target_url):
-        return {"status": "blocked", "reason": "Production target detected — attack rejected",
+        return {"status": "blocked", "reason": "Target is not in ALLOWED_TARGETS, or looks like production",
                 "attack_type": "XSS", "vulnerable": False, "findings": []}
 
     payloads = [
@@ -266,7 +269,7 @@ def test_auth_bypass(target_url: str, session_id: str = "default") -> dict:
     Flags HTTP 200 responses on paths that should require authentication.
     """
     if not _is_safe_target(target_url):
-        return {"status": "blocked", "reason": "Production target detected — attack rejected",
+        return {"status": "blocked", "reason": "Target is not in ALLOWED_TARGETS, or looks like production",
                 "attack_type": "Authentication Bypass", "vulnerable": False, "findings": []}
 
     sensitive_paths = [
@@ -344,7 +347,7 @@ def test_security_headers(target_url: str, session_id: str = "default") -> dict:
     Returns verifiable findings from actual HTTP response headers.
     """
     if not _is_safe_target(target_url):
-        return {"status": "blocked", "reason": "Production target detected — attack rejected",
+        return {"status": "blocked", "reason": "Target is not in ALLOWED_TARGETS, or looks like production",
                 "attack_type": "Security Headers", "vulnerable": False, "findings": []}
 
     required_headers = {

@@ -16,7 +16,6 @@ from src.agents.base_agent import TokenBucketRateLimiter
 from src.utils.scope_enforcer import ScopeEnforcer
 from src.core.structured_memory import StructuredMemory
 from src.core.hooks import AttackDefenseFeedbackHook
-from contracts.task_result import TaskResult  # canonical import (counts toward C11 verify)
 
 
 @dataclass

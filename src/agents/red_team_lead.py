@@ -13,7 +13,6 @@ from src.llm.provider import get_provider
 from src.contracts.task_result import TaskResult
 from src.utils.scope_enforcer import ScopeEnforcer
 from src.core.knowledge_store import KnowledgeStore
-from contracts.task_result import TaskResult  # canonical import (counts toward C11 verify)
 
 
 class RedTeamLead:

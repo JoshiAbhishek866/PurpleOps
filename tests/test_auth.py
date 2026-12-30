@@ -24,38 +24,40 @@ async def test_campaigns_get_requires_auth(async_client):
 
 
 @pytest.mark.unit
-async def test_agent_execute_requires_auth(async_client):
-    """POST /agents/execute/{type} should return 401 without token."""
-    response = await async_client.post("/agents/execute/recon", json={"target": "test"})
-    assert response.status_code == 401
+@pytest.mark.parametrize("path", [
+    "/api/security/agents/status",
+    "/api/security/results/some-result-id",
+    "/api/security/statistics",
+    "/api/v1/campaigns/some-campaign-id",
+])
+async def test_protected_routes_require_auth(async_client, path):
+    """/agents, /results and /workflows were removed from the app; these are the live routes."""
+    assert (await async_client.get(path)).status_code == 401
 
 
 @pytest.mark.unit
-async def test_agent_status_requires_auth(async_client):
-    """GET /agents/status should return 401 without token."""
-    response = await async_client.get("/agents/status")
-    assert response.status_code == 401
+async def test_missing_signing_key_refuses_tokens(async_client, client_token, monkeypatch):
+    """An empty key would accept forged tokens, so the API must refuse instead."""
+    from src.config import Config
+    monkeypatch.setattr(Config, "JWT_SECRET", "")
+    response = await async_client.get("/campaigns/x", headers={"Authorization": f"Bearer {client_token}"})
+    assert response.status_code == 503
 
 
 @pytest.mark.unit
-async def test_results_requires_auth(async_client):
-    """GET /results/{id} should return 401 without token."""
-    response = await async_client.get("/results/some-result-id")
-    assert response.status_code == 401
-
-
-@pytest.mark.unit
-async def test_workflows_requires_auth(async_client):
-    """GET /workflows should return 401 without token."""
-    response = await async_client.get("/workflows")
-    assert response.status_code == 401
+async def test_scan_out_of_scope_is_refused(async_client, client_token, monkeypatch):
+    monkeypatch.setenv("ALLOWED_TARGETS", "allowed.test")
+    response = await async_client.post(
+        "/api/security/scan", json={"workflow": "quick_scan", "target": "other.test"},
+        headers={"Authorization": f"Bearer {client_token}"})
+    assert response.status_code == 403
 
 
 @pytest.mark.unit
 async def test_expired_token_rejected(async_client, expired_token):
     """Expired token should return 401."""
     response = await async_client.get(
-        "/agents/status",
+        "/campaigns/some-campaign-id",
         headers={"Authorization": f"Bearer {expired_token}"}
     )
     assert response.status_code == 401
@@ -66,7 +68,7 @@ async def test_expired_token_rejected(async_client, expired_token):
 async def test_invalid_token_rejected(async_client):
     """Garbage token should return 401."""
     response = await async_client.get(
-        "/agents/status",
+        "/campaigns/some-campaign-id",
         headers={"Authorization": "Bearer not.a.valid.token"}
     )
     assert response.status_code == 401

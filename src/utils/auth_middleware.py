@@ -17,6 +17,13 @@ def _extract_token(request: Request) -> str:
     return auth_header.replace("Bearer ", "")
 
 
+def _require_secret(secret: str, name: str) -> str:
+    """An empty signing key would accept forged tokens, so refuse to run without one."""
+    if not secret:
+        raise HTTPException(status_code=503, detail=f"{name} is not configured")
+    return secret
+
+
 async def require_auth(request: Request) -> dict:
     """
     FastAPI dependency: require a valid client JWT.
@@ -24,7 +31,7 @@ async def require_auth(request: Request) -> dict:
     """
     token = _extract_token(request)
     try:
-        payload = jwt.decode(token, Config.JWT_SECRET, algorithms=["HS256"])
+        payload = jwt.decode(token, _require_secret(Config.JWT_SECRET, "JWT_SECRET"), algorithms=["HS256"])
         return payload
     except ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
@@ -39,7 +46,7 @@ async def require_admin(request: Request) -> dict:
     """
     token = _extract_token(request)
     try:
-        payload = jwt.decode(token, Config.ADMIN_JWT_SECRET, algorithms=["HS256"])
+        payload = jwt.decode(token, _require_secret(Config.ADMIN_JWT_SECRET, "ADMIN_JWT_SECRET"), algorithms=["HS256"])
         return payload
     except ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")

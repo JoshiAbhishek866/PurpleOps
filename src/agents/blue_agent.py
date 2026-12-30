@@ -7,7 +7,10 @@ Proof loop: after every remediation, verify_remediation re-runs the attack.
 Only confirmed blocks (HTTP 403/400) are marked as resolved.
 """
 
+import asyncio
 import json
+import uuid
+
 import boto3
 import httpx
 from datetime import datetime
@@ -19,6 +22,10 @@ from langchain.tools import tool
 
 from src.config import Config
 from src.llm.provider import get_provider, TaskResult
+from src.utils.logger import setup_logger
+from src.utils.scope_enforcer import ScopeEnforcer
+
+logger = setup_logger(__name__)
 
 # ── AWS clients — LAZY INITIALIZED to prevent import crash ───────────────────
 # Bug Fix: these were previously at module level, crashing the app when
@@ -228,10 +235,13 @@ def verify_remediation(
 
     attack_type must be one of: 'SQL Injection', 'XSS', 'Authentication Bypass'
     """
+    if not ScopeEnforcer().is_allowed(target_url):
+        return {"verified": False, "outcome": "BLOCKED", "attack_type": attack_type,
+                "error": "Target is not in ALLOWED_TARGETS"}
+
     attack_probes = {
         "SQL Injection": [
             ("id", "' OR 1=1--"),
-            ("q", "'; DROP TABLE users--"),
             ("search", "1 UNION SELECT null,null--"),
         ],
         "XSS": [
@@ -290,9 +300,15 @@ def verify_remediation(
     except Exception as e:
         return {"verified": False, "error": str(e), "attack_type": attack_type}
 
-    # Verified only if ALL probes are blocked
-    verified = len(still_vulnerable) == 0 and blocked_count > 0
-    outcome = "REMEDIATION_VERIFIED" if verified else "STILL_VULNERABLE"
+    # Verified only if EVERY probe was blocked. A probe that timed out or got an
+    # unclear answer proves nothing, so it must not count as a pass.
+    verified = blocked_count == len(probes)
+    if verified:
+        outcome = "REMEDIATION_VERIFIED"
+    elif still_vulnerable:
+        outcome = "STILL_VULNERABLE"
+    else:
+        outcome = "INCONCLUSIVE"
     _log_audit(session_id, "remediation_verification", target_url, outcome)
 
     return {
@@ -316,14 +332,15 @@ def generate_compliance_report(
     session_id: str = "default",
 ) -> dict:
     """
-    Generate a SOC 2 Type II compliance report and upload it to S3.
-    Controls are marked PASSED only if verified=True.
+    Generate a control-mapping summary (SOC 2 control names) and upload it to S3.
+    This is NOT a SOC 2 report: only an independent auditor can issue one.
+    Controls this campaign did not test are marked NOT_TESTED, never PASSED.
     Returns the S3 path and upload status.
     """
-    control_status = "PASSED" if verified else "REQUIRES_ATTENTION"
+    control_status = "EVIDENCE_COLLECTED" if verified else "REQUIRES_ATTENTION"
 
     report = {
-        "report_type": "SOC 2 Type II — Autonomous Purple Team Assessment",
+        "report_type": "Control mapping - not an audit opinion",
         "generated_by": "PurpleOps Blue Agent",
         "campaign_id": campaign_id,
         "generated_at": datetime.utcnow().isoformat(),
@@ -331,17 +348,17 @@ def generate_compliance_report(
             "CC6.1": {
                 "name": "Logical and Physical Access Controls",
                 "status": control_status,
-                "evidence": "Authentication bypass test performed and remediated" if verified else "Requires manual review",
+                "evidence": "The tested attack was blocked on re-test" if verified else "Requires manual review",
             },
             "CC6.6": {
                 "name": "Encryption of Data in Transit and at Rest",
-                "status": "PASSED",
-                "evidence": "HTTPS enforced, KMS encryption active",
+                "status": "NOT_TESTED",
+                "evidence": "This campaign does not check encryption",
             },
             "CC7.2": {
                 "name": "System Monitoring",
-                "status": "PASSED",
-                "evidence": "CloudWatch + WAF logging active during campaign",
+                "status": "NOT_TESTED",
+                "evidence": "This campaign does not check monitoring",
             },
             "CC7.3": {
                 "name": "Evaluation of Security Vulnerabilities",
@@ -357,10 +374,10 @@ def generate_compliance_report(
         "findings_summary": findings_summary,
         "remediations_summary": remediations_summary,
         "remediation_verified": verified,
-        "overall_status": "COMPLIANT" if verified else "NON_COMPLIANT_PENDING_REMEDIATION",
+        "overall_status": "FIX_VERIFIED" if verified else "FIX_NOT_VERIFIED",
         "conclusion": (
-            "All tested security controls are operating effectively. "
-            "Autonomous purple team assessment passed."
+            "The tested attack no longer works. This does not show that the "
+            "system as a whole is compliant or secure."
             if verified
             else "Remediation applied but not fully verified. "
                  "Manual review required before audit sign-off."
@@ -395,7 +412,7 @@ def generate_compliance_report(
         "overall_status": report["overall_status"],
         "verified": verified,
         "controls_count": len(report["controls"]),
-        "controls_passed": sum(1 for c in report["controls"].values() if c["status"] == "PASSED"),
+        "controls_with_evidence": sum(1 for c in report["controls"].values() if c["status"] == "EVIDENCE_COLLECTED"),
         "timestamp": datetime.utcnow().isoformat(),
     }
 
