@@ -4,6 +4,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 class Config:
+    # Auth - no defaults on purpose. Protected routes return 503 until these are set.
+    JWT_SECRET       = os.getenv("JWT_SECRET", "")
+    ADMIN_JWT_SECRET = os.getenv("ADMIN_JWT_SECRET", "")
+
     # AWS
     AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 

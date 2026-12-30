@@ -531,10 +531,8 @@ class AgentOrchestrator:
         )
 
     async def step(self, state: "CampaignState") -> "CampaignState":
-        """Run one coordinator step (attack → defend → evaluate). Returns updated state."""
-        from src.agents.coordinator_agent import CoordinatorAgent
-        coord = CoordinatorAgent()
-        return await coord.run_campaign(state)
+        """Run one coordinator step. Not built yet - see CoordinatorAgent.run_campaign."""
+        raise NotImplementedError("The campaign engine is not built yet.")
 
     async def stop(self, state: "CampaignState") -> "CampaignState":
         """Mark the campaign as ABORTED. Returns the updated state."""

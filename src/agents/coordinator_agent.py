@@ -154,8 +154,17 @@ class CoordinatorAgent:
         return self._get_orchestrator()
 
     async def run_campaign(self, state):
-        """Delegate to AgentOrchestrator.step()."""
-        return await self._get_orchestrator().step(state)
+        """
+        Not built yet.
+
+        This used to call AgentOrchestrator.step(), which called straight back
+        here, so a campaign could never run. Failing with a clear message lets
+        the API report status "failed" instead of "started" forever.
+        """
+        raise NotImplementedError(
+            "The campaign engine is not built yet. To prove a single fix works, "
+            "use: python -m src.proof verify <case.yaml>"
+        )
 
     async def start_campaign(self, **kwargs):
         """Delegate to AgentOrchestrator.start_campaign()."""

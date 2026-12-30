@@ -53,10 +53,29 @@ class TestScopeEnforcer:
         assert enforcer.is_allowed("example.com") is False
         del os.environ["AGENT_KILL_SWITCH"]
 
-    def test_empty_allowlist_allows_all(self):
+    def test_empty_allowlist_blocks_all(self, monkeypatch):
         from src.utils.scope_enforcer import ScopeEnforcer
-        enforcer = ScopeEnforcer(allowed_targets=[])
-        assert enforcer.is_allowed("anything.com") is True
+        assert ScopeEnforcer(allowed_targets=[]).is_allowed("anything.com") is False
+        monkeypatch.delenv("ALLOWED_TARGETS", raising=False)
+        assert ScopeEnforcer().is_allowed("anything.com") is False
+
+    def test_enforce_raises(self):
+        from src.utils.scope_enforcer import ScopeEnforcer, ScopeError
+        ScopeEnforcer(["example.com"]).enforce("https://example.com/x")
+        with pytest.raises(ScopeError):
+            ScopeEnforcer(["example.com"]).enforce("https://other.com")
+
+    @pytest.mark.parametrize("target", [
+        "http://evil.com#.example.com",
+        "http://evil.com?.example.com",
+        "http://api.example.com@evil.com/",
+        "http://evil.com\\.example.com",
+        "http://notexample.com",
+        "",
+    ])
+    def test_lookalike_urls_are_blocked(self, target):
+        from src.utils.scope_enforcer import ScopeEnforcer
+        assert ScopeEnforcer(["*.example.com"]).is_allowed(target) is False
 
     def test_exact_domain_match(self):
         from src.utils.scope_enforcer import ScopeEnforcer

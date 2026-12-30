@@ -10,18 +10,15 @@ Architecture:
   - BlueAgent: Defensive LangChain agent (Bedrock-powered)
 """
 
-import asyncio
-import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
-import boto3
-from fastapi import FastAPI, HTTPException, BackgroundTasks
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, HTTPException
 
-from src.config import Config
-from src.agents.coordinator_agent import CoordinatorAgent
 from src.core.agent_registry import AgentRegistry, register_sentinel_agents
+from src.routes.campaigns import router as campaigns_router
+from src.routes.security import router as security_router
+from src.utils.auth_middleware import require_admin
 from src.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -33,30 +30,7 @@ app = FastAPI(
 )
 
 # ── Singletons ───────────────────────────────────────────────────────────────
-coordinator = CoordinatorAgent()
 registry = AgentRegistry()
-
-dynamodb = boto3.resource("dynamodb", region_name=Config.AWS_REGION)
-campaigns_table = dynamodb.Table(Config.DYNAMODB_TABLE_CAMPAIGNS)
-
-
-# ── Request / Response Models ────────────────────────────────────────────────
-
-class CampaignRequest(BaseModel):
-    target_url: str
-    target_description: str
-    iam_role: str = "test-role"
-    max_attack_turns: int = 5
-    max_defense_turns: int = 5
-    max_total_turns: int = 15
-    token_budget: int = 50000
-
-
-class CampaignResponse(BaseModel):
-    campaign_id: str
-    status: str
-    summary: dict
-    timestamp: str
 
 
 # ── Startup ──────────────────────────────────────────────────────────────────
@@ -88,63 +62,6 @@ def root():
             "registry": "AWS Bedrock AgentCore Registry",
         },
     }
-
-
-@app.post("/campaigns/start", response_model=CampaignResponse)
-async def start_campaign(request: CampaignRequest):
-    """
-    Start a supervised purple-teaming campaign.
-
-    The Coordinator Agent manages the full Red↔Blue loop:
-    - Enforces token budgets and turn limits
-    - Prevents infinite attack/defense loops
-    - Generates deterministic audit trails
-    - Produces final compliance report
-    """
-    campaign_id = str(uuid.uuid4())
-    timestamp = datetime.utcnow().isoformat()
-
-    try:
-        options = {
-            "max_attack_turns": request.max_attack_turns,
-            "max_defense_turns": request.max_defense_turns,
-            "max_total_turns": request.max_total_turns,
-            "token_budget": request.token_budget,
-        }
-
-        # Run the supervised campaign via Coordinator
-        state = await coordinator.run_campaign(
-            campaign_id=campaign_id,
-            target=request.target_url,
-            options=options,
-        )
-
-        summary = coordinator.get_campaign_summary(state)
-
-        return CampaignResponse(
-            campaign_id=campaign_id,
-            status=state.phase.value,
-            summary=summary,
-            timestamp=timestamp,
-        )
-
-    except Exception as e:
-        logger.error(f"Campaign {campaign_id} failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Campaign failed: {str(e)}")
-
-
-@app.get("/campaigns/{campaign_id}")
-def get_campaign(campaign_id: str):
-    """Retrieve campaign details from DynamoDB."""
-    try:
-        response = campaigns_table.get_item(Key={"campaign_id": campaign_id})
-        if "Item" not in response:
-            raise HTTPException(status_code=404, detail="Campaign not found")
-        return response["Item"]
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ── Registry Routes ──────────────────────────────────────────────────────────
@@ -184,7 +101,7 @@ async def get_registry_agent(agent_id: str, version: str = "latest"):
 
 
 @app.post("/registry/agents/{agent_id}/deprecate")
-async def deprecate_registry_agent(agent_id: str, version: str):
+async def deprecate_registry_agent(agent_id: str, version: str, admin: dict = Depends(require_admin)):
     """Deprecate an agent version in the registry."""
     try:
         success = await registry.deprecate_agent(agent_id, version)
@@ -201,19 +118,27 @@ async def deprecate_registry_agent(agent_id: str, version: str):
 
 @app.get("/health")
 def health_check():
+    """Liveness only. It says the API process is up, not that AWS or the LLM is reachable."""
     return {
         "status": "healthy",
-        "timestamp": datetime.utcnow().isoformat(),
-        "components": {
-            "coordinator": "operational",
-            "registry": "operational",
-            "bedrock": "connected",
-        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "components": {"api": "up"},
     }
 
 
-from src.routes.campaigns import router as campaigns_router
+@app.get("/api/health")
+def api_health_check():
+    return {"status": "OK"}
+
+
+# ── Routers ──────────────────────────────────────────────────────────────────
+# Only routers that require a login are mounted. blog, clients, content, seo,
+# uploads, notifications, demo_requests and architecture have no auth checks
+# yet, so mounting them would let anyone edit or delete data.
+
 app.include_router(campaigns_router, prefix="/api/v1")
+app.include_router(campaigns_router)  # old un-prefixed paths, same handlers
+app.include_router(security_router, prefix="/api/security")
 
 
 if __name__ == "__main__":

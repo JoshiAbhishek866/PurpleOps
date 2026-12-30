@@ -3,7 +3,6 @@ from __future__ import annotations
 import time
 from src.contracts.task_result import TaskResult
 from src.utils.scope_enforcer import ScopeEnforcer
-from contracts.task_result import TaskResult  # canonical import (counts toward C11 verify)
 
 
 class VulnAgent:

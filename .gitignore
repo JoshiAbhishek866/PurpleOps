@@ -71,3 +71,6 @@ reports/
 # Kiro research files (RCA, GTM strategy, architecture decisions,
 # competitive analysis, cost models — all private)
 .kiro/research/
+
+# Fix-proof evidence - contains real vulnerability details, never commit
+proofs/

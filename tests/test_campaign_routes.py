@@ -10,11 +10,14 @@ from fastapi.testclient import TestClient
 import pytest
 
 from src.routes import campaigns as campaigns_routes
+from src.utils.auth_middleware import require_auth
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv("ALLOWED_TARGETS", "example.com")
     app = FastAPI()
+    app.dependency_overrides[require_auth] = lambda: {"userId": "test"}
     app.include_router(campaigns_routes.router, prefix="/api/v1")
     # Mock app.state.campaigns_table to None to avoid AWS calls
     app.state.campaigns_table = None
@@ -93,6 +96,18 @@ def test_stop_campaign_404_if_missing(client):
     """POST stop on nonexistent → 404."""
     resp = client.post("/api/v1/campaigns/nonexistent-id-xyz/stop")
     assert resp.status_code == 404
+
+
+def test_target_out_of_scope_is_refused(client):
+    resp = client.post("/api/v1/campaigns/start", json={"target_url": "https://not-listed.test"})
+    assert resp.status_code == 403
+
+
+def test_crashed_campaign_is_reported_as_failed(client):
+    """It used to stay "started" forever."""
+    cid = client.post("/api/v1/campaigns/start", json={"target_url": "https://example.com"}).json()["campaign_id"]
+    body = client.get(f"/api/v1/campaigns/{cid}").json()
+    assert body["status"] == "failed" and "not built yet" in body["error"]
 
 
 def test_routes_defined(client):

@@ -1,63 +1,67 @@
 """
 Target Scope Enforcer for PurpleOps
 
-Validates that scan targets are within the allowed scope before
-any offensive agent executes. Supports domain wildcards, IP CIDRs,
-and a global kill switch.
+Decides whether PurpleOps may send traffic to a target. It fails closed: with
+no allowlist, nothing is allowed.
 
-Cost-optimized: no external dependencies, pure Python.
+Set the allowlist with the ALLOWED_TARGETS environment variable:
+
+    ALLOWED_TARGETS=localhost,127.0.0.1,staging.example.com,*.test.example.com,10.0.0.0/8
 """
 
-import os
-import re
 import ipaddress
 import logging
-from typing import List, Optional
+import os
+from typing import List, Optional, Union
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
+
+IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+
+
+class ScopeError(PermissionError):
+    """Raised when a target is outside the allowed scope."""
 
 
 class ScopeEnforcer:
     """
-    Validates targets against an allowlist before scanning.
+    Validates targets against an allowlist before any request is sent.
 
-    Features:
-    - Domain matching with wildcards (*.example.com)
-    - IP range matching via CIDR (10.0.0.0/8)
-    - Explicit URL matching
-    - Global kill switch (AGENT_KILL_SWITCH env var)
+    Entries can be:
+    - a host:           staging.example.com
+    - a wildcard:       *.example.com   (also matches example.com)
+    - an IP or CIDR:    10.0.0.0/8
+    - a URL:            https://staging.example.com  (only the host is used)
+
+    AGENT_KILL_SWITCH=true blocks everything.
     """
 
     def __init__(self, allowed_targets: Optional[List[str]] = None):
-        self.allowed_domains: List[str] = []
-        self.allowed_cidrs: List[ipaddress.IPv4Network] = []
-        self.allowed_urls: List[str] = []
+        self.allowed_hosts: set = set()
+        self.allowed_suffixes: List[str] = []
+        self.allowed_cidrs: List[IPNetwork] = []
 
-        if allowed_targets:
-            self._parse_allowlist(allowed_targets)
+        if allowed_targets is None:
+            allowed_targets = os.getenv("ALLOWED_TARGETS", "").split(",")
+        for entry in allowed_targets:
+            self._add(entry.strip().lower())
 
-    def _parse_allowlist(self, targets: List[str]):
-        """Categorize allowlist entries into domains, CIDRs, and URLs."""
-        for entry in targets:
-            entry = entry.strip()
-            if not entry:
-                continue
-
-            # CIDR notation (e.g., 10.0.0.0/8, 192.168.1.0/24)
-            try:
-                network = ipaddress.ip_network(entry, strict=False)
-                self.allowed_cidrs.append(network)
-                continue
-            except ValueError:
-                pass
-
-            # Wildcard domain (e.g., *.example.com)
-            if entry.startswith("*."):
-                self.allowed_domains.append(entry)
-                continue
-
-            # Plain domain or URL
-            self.allowed_urls.append(entry.lower())
+    def _add(self, entry: str):
+        if not entry:
+            return
+        try:
+            self.allowed_cidrs.append(ipaddress.ip_network(entry, strict=False))
+            return
+        except ValueError:
+            pass
+        if entry.startswith("*."):
+            self.allowed_suffixes.append(entry[2:])
+            return
+        host = self._extract_hostname(entry)
+        if host:
+            self.allowed_hosts.add(host)
 
     @staticmethod
     def is_kill_switch_active() -> bool:
@@ -65,66 +69,60 @@ class ScopeEnforcer:
         return os.getenv("AGENT_KILL_SWITCH", "").lower() in ("1", "true", "yes")
 
     def is_allowed(self, target: str) -> bool:
-        """
-        Check if a target is within the allowed scope.
-
-        Args:
-            target: URL, domain, or IP to validate.
-
-        Returns:
-            True if the target is allowed, False otherwise.
-        """
-        # Kill switch overrides everything
+        """Return True only if the target's host is on the allowlist."""
         if self.is_kill_switch_active():
-            logger.warning("🛑 Kill switch is ACTIVE — all scans blocked")
+            logger.warning("Kill switch is ACTIVE - all traffic blocked")
             return False
 
-        # If no allowlist configured, allow all (backward compat)
-        if not self.allowed_domains and not self.allowed_cidrs and not self.allowed_urls:
+        host = self._extract_hostname(target)
+        if not host:
+            return False
+        if host in self.allowed_hosts:
+            return True
+        if any(host == s or host.endswith("." + s) for s in self.allowed_suffixes):
+            return True
+        ip = self._extract_ip(host)
+        if ip and any(ip.version == net.version and ip in net for net in self.allowed_cidrs):
             return True
 
-        target_lower = target.lower().strip()
-
-        # Extract hostname from URL
-        hostname = self._extract_hostname(target_lower)
-
-        # Check exact URL match
-        if target_lower in self.allowed_urls:
-            return True
-
-        # Check hostname match
-        if hostname and hostname in self.allowed_urls:
-            return True
-
-        # Check wildcard domain match (*.example.com)
-        if hostname:
-            for pattern in self.allowed_domains:
-                suffix = pattern[1:]  # Remove the *
-                if hostname.endswith(suffix) or hostname == suffix[1:]:
-                    return True
-
-        # Check IP CIDR match
-        ip = self._extract_ip(hostname or target_lower)
-        if ip:
-            for cidr in self.allowed_cidrs:
-                if ip in cidr:
-                    return True
-
-        logger.warning(f"⛔ Target '{target}' is NOT in allowed scope")
+        logger.warning("Target %r is not in the allowed scope", target)
         return False
 
-    @staticmethod
-    def _extract_hostname(url: str) -> Optional[str]:
-        """Extract hostname from a URL string."""
-        # Remove protocol
-        url = re.sub(r'^https?://', '', url)
-        # Remove path, port, query
-        hostname = url.split('/')[0].split(':')[0].split('?')[0]
-        return hostname if hostname else None
+    def enforce(self, target: str) -> None:
+        """Raise ScopeError unless the target is allowed."""
+        if self.is_kill_switch_active():
+            raise ScopeError("Kill switch is on (AGENT_KILL_SWITCH). Nothing will be sent.")
+        if not self.is_allowed(target):
+            raise ScopeError(
+                f"Target {target!r} is not in scope. Add its host to ALLOWED_TARGETS "
+                "only if you own it or have written permission to test it."
+            )
 
     @staticmethod
-    def _extract_ip(text: str) -> Optional[ipaddress.IPv4Address]:
-        """Try to parse text as an IPv4 address."""
+    def _extract_hostname(target: str) -> Optional[str]:
+        """
+        Host part of a URL, host:port or bare host.
+
+        Uses a real URL parser so that http://good.com@evil.com and
+        http://evil.com#.good.com both resolve to evil.com.
+        """
+        text = (target or "").strip().lower()
+        if not text or "\\" in text or any(c.isspace() for c in text):
+            return None
+        try:
+            if ipaddress.ip_address(text):  # bare IPv6 has colons but no brackets
+                return text
+        except ValueError:
+            pass
+        try:
+            host = urlsplit(text if "://" in text else f"//{text}").hostname
+        except ValueError:
+            return None
+        return host.rstrip(".") if host else None
+
+    @staticmethod
+    def _extract_ip(text: str) -> Optional[IPAddress]:
+        """Try to parse text as an IP address."""
         try:
             return ipaddress.ip_address(text)
         except ValueError:
