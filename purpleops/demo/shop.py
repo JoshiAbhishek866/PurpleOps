@@ -11,6 +11,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 PRODUCTS = [("Wireless mouse", 1), ("Leather bag", 1), ("INTERNAL supplier price list", 0)]
@@ -37,9 +38,16 @@ def _search(term: str, safe: bool) -> list:
         db.close()
 
 
+class _Server(ThreadingHTTPServer):
+    def server_bind(self):
+        """Skip HTTPServer's reverse name lookup, which takes seconds on some machines."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 @contextmanager
-def running(code: str = "vulnerable", waf: str | None = None):
-    """Run the shop on a free local port and yield its base URL."""
+def running(code: str = "vulnerable", waf: str | None = None, port: int = 0):
+    """Run the shop on this machine and yield its base URL. Port 0 picks a free one."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -65,8 +73,8 @@ def running(code: str = "vulnerable", waf: str | None = None):
             except sqlite3.Error:
                 self._reply(500, "Server error")
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = _Server(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
     finally:

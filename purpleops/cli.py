@@ -3,7 +3,7 @@ PurpleOps: prove that a security fix really worked.
 
   purpleops demo                                      see it work, nothing leaves your machine
   purpleops import burp-export.xml                    make draft findings from Burp
-  purpleops capture findings --target https://...     before the fix
+  purpleops capture findings --target https://...     before the fix (already live? --from burp-export.xml)
   purpleops verify  findings --target https://...     after the fix, writes the report
   purpleops check   proofs                            check that evidence was not changed
 
@@ -21,8 +21,8 @@ from purpleops import __version__, audit
 from purpleops.case import CaseError
 from purpleops.evidence import DEFAULT_KEY, SigningKeyError, create_key
 from purpleops.importers import import_file
-from purpleops.runner import INCONCLUSIVE, NOT_TESTED, PROVEN
 from purpleops.scope import ScopeError
+from purpleops.verdict import INCONCLUSIVE, NOT_TESTED, PROVEN
 from purpleops.waf_logs import good_traffic_from_waf_logs
 
 
@@ -42,16 +42,21 @@ def _parser() -> argparse.ArgumentParser:
                        ("verify", "test again AFTER the fix and write the report")):
         p = sub.add_parser(name, help=text)
         p.add_argument("findings", help="a finding file, or a folder of them")
-        p.add_argument("--target", required=True, help="base address; its host must be in ALLOWED_TARGETS")
+        p.add_argument("--target", default="", required=name == "verify", help="base address; its host must be in ALLOWED_TARGETS")
         p.add_argument("--out", default="proofs", help="folder for evidence and reports (default: proofs)")
         p.add_argument("--repeat", type=int, default=3, help="times to send each request (default: 3)")
         p.add_argument("--delay", type=float, default=0.1, help="seconds between requests (default: 0.1)")
+        p.add_argument("--timeout", type=float, default=10, help="seconds to wait for an answer (default: 10)")
         p.add_argument("--allow-writes", action="store_true", help="permit POST, PUT, PATCH and DELETE")
         p.add_argument("--insecure", action="store_true", help="accept invalid certificates; noted in the report")
         if name == "capture":
+            p.add_argument("--from", dest="source", type=Path, metavar="EXPORT",
+                           help="the fix is already live: use the answers saved in this Burp export, and send nothing")
             p.add_argument("--force", action="store_true", help="replace an earlier capture")
         else:
             p.add_argument("--origin", default="", help="address of the application behind the firewall")
+            p.add_argument("--origin-host", default="", metavar="NAME",
+                           help="site name to ask the origin for (default: the one in --target)")
             p.add_argument("--env", default="", choices=["production", "staging", "test"], help="where this runs; printed in the report")
             p.add_argument("--only", default="", metavar="ID", help="retest one finding")
 
@@ -98,29 +103,36 @@ def _import(args) -> int:
             print(f"  {name}  ({header} header, {host or 'host not stated'})")
     if r["files"]:
         print("\nNext: open each draft and replace every FILL_ME_IN.")
+        if r["answers"]:
+            print(f"If the fix is already live, use the saved answers: purpleops capture {args.out} --from {args.source}")
     return 0 if r["files"] else 2
 
 
 def _options(args) -> dict:
-    return {"repeat": args.repeat, "delay": args.delay, "allow_writes": args.allow_writes, "verify_tls": not args.insecure}
+    return {"repeat": args.repeat, "delay": args.delay, "timeout": args.timeout,
+            "allow_writes": args.allow_writes, "verify_tls": not args.insecure}
 
 
 def _capture(args) -> int:
-    results = audit.capture(audit.load_findings(args.findings), args.target, Path(args.out), force=args.force, **_options(args))
+    if bool(args.target) == bool(args.source):
+        raise CaseError("give either --target, to test now, or --from, to use a Burp export")
+    results = audit.capture(audit.load_findings(args.findings), args.target, Path(args.out), source=args.source,
+                            force=args.force, **_options(args))
     for fid, ok, message in results:
         print(f"{'ok ' if ok else '!! '} {fid}: {message}")
     good = sum(ok for _, ok, _ in results)
-    print(f"\n{good} of {len(results)} captured." + (" Deploy the fixes, then run verify." if good else ""))
+    after = " Now run verify." if args.source else " Deploy the fixes, then run verify."
+    print(f"\n{good} of {len(results)} captured." + (after if good else ""))
     return 0 if good == len(results) else 2
 
 
 def _verify(args) -> int:
     doc = audit.verify(audit.load_findings(args.findings), args.target, Path(args.out), origin=args.origin,
-                       environment=args.env, engagement=audit.load_engagement(args.findings), only=args.only, **_options(args))
+                       origin_host=args.origin_host, environment=args.env, engagement=audit.load_engagement(args.findings), only=args.only, **_options(args))
     rows = doc["evidence"]["findings"]
     for r in rows:
         print(f"{r['verdict']:<13} {r['id']}: {r['title']}")
-        for reason in r["result"]["reasons"]:
+        for reason in r["result"]["reasons"] or [r["result"]["meaning"]]:
             print(f"{'':<13} - {reason}")
     verdicts = {r["verdict"] for r in rows}
     print(f"\n{sum(r['verdict'] == PROVEN for r in rows)} of {len(rows)} proven. Report: {Path(args.out) / 'closure.html'}")

@@ -9,4 +9,4 @@ For each finding it answers three questions:
 No LLM is used, and nothing is sent anywhere except the target you name.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
