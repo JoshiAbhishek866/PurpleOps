@@ -1,0 +1,15 @@
+id: F-001
+title: SQL injection in product search
+severity: High
+cwe: CWE-89
+
+attack:
+  name: Reported request
+  path: /rest/products/search?q='))--
+  # This product was withdrawn from the shop, so it must never be listed.
+  vulnerable_if: {status: 200, body_contains: Christmas Super-Surprise-Box}
+
+good_traffic:
+  - name: Search for apple
+    path: /rest/products/search?q=apple
+    expect: {status: 200, body_contains: Apple Juice}

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "purpleops"
+description = "Prove that a security fix really worked, with signed before and after evidence."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Abhishek Joshi" }]
+keywords = ["security", "retest", "pentest", "audit", "waf"]
+dynamic = ["version"]
+# Kept small on purpose: installing the tool must not pull in the API's AI and AWS packages.
+dependencies = ["httpx>=0.27,<1", "httpcore>=1.0.8", "PyYAML>=6", "cryptography>=42"]
+
+[project.scripts]
+purpleops = "purpleops.cli:main"
+
+[project.urls]
+Source = "https://github.com/JoshiAbhishek866/PurpleOps"
+
+[tool.setuptools]
+packages = ["purpleops", "purpleops.demo"]
+
+[tool.setuptools.dynamic]
+version = { attr = "purpleops.__version__" }
+
+[tool.setuptools.package-data]
+"purpleops.demo" = ["finding.yaml"]

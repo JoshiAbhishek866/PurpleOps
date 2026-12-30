@@ -1,0 +1,38 @@
+name: PurpleOps fix check
+description: Check on every deploy that fixed security bugs stay fixed and normal users still get through.
+branding: { icon: check-circle, color: purple }
+
+inputs:
+  findings:
+    description: Folder with your finding files
+    default: findings
+  proofs:
+    description: Folder with the captures made before the fix
+    default: proofs
+  target:
+    description: Address to test. Its host must also be listed in allowed-targets.
+    required: true
+  allowed-targets:
+    description: Hosts you own or have written permission to test, separated by commas
+    required: true
+  environment:
+    description: production, staging or test
+    default: staging
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python3 -m venv "$RUNNER_TEMP/purpleops"
+        "$RUNNER_TEMP/purpleops/bin/pip" install --quiet "$ACTION_PATH"
+    - shell: bash
+      env:
+        ALLOWED_TARGETS: ${{ inputs.allowed-targets }}
+        FINDINGS: ${{ inputs.findings }}
+        PROOFS: ${{ inputs.proofs }}
+        TARGET: ${{ inputs.target }}
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: '"$RUNNER_TEMP/purpleops/bin/purpleops" verify "$FINDINGS" --target "$TARGET" --out "$PROOFS" --env "$ENVIRONMENT"'

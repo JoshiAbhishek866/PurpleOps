@@ -1,4 +1,9 @@
-"""Turns AWS WAF logs into normal-user requests for a case file."""
+"""
+Turns AWS WAF logs into normal-user requests for a finding.
+
+WAF logs do not hold the page that came back, so add body_contains to at least
+one of the requests by hand.
+"""
 from __future__ import annotations
 
 import json
@@ -6,7 +11,7 @@ import re
 from typing import Any, Dict, Iterable, List
 from urllib.parse import parse_qsl
 
-from src.utils.pii_redactor import redact_string
+from purpleops.redact import redact_string
 
 _SECRET_NAME = re.compile(r"token|secret|passw|auth|session|sid|key|code|otp|signature|email|phone", re.I)
 

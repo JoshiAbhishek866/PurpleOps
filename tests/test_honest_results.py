@@ -19,7 +19,7 @@ def test_recon_returns_real_addresses():
 
 
 def test_scanner_reports_only_ports_that_answered():
-    from demo.shop import running
+    from purpleops.demo.shop import running
     with running() as url:
         port = int(url.rsplit(":", 1)[1])
         data = ScannerAgent().execute("127.0.0.1", [port, 1]).data
